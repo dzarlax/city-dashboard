@@ -13,9 +13,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // embed zoneinfo: the alpine image has none
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ServiceLocation is the time zone GTFS schedules are expressed in.
+// All supported cities are in Serbia; the container itself runs in UTC.
+var ServiceLocation = mustLoadLocation("Europe/Belgrade")
+
+func mustLoadLocation(name string) *time.Location {
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		panic(fmt.Sprintf("gtfs: load time zone %q: %v", name, err))
+	}
+	return loc
+}
 
 // --- Data structures ---
 
@@ -232,6 +245,7 @@ func Load(dir string) (*Data, error) {
 // It scans ALL active stop times to compute FirstDeparture/LastDeparture per route+headsign,
 // then emits one ScheduledDeparture per departure in the [now, now+2h] window, sorted by SecondsLeft.
 func (d *Data) ScheduledArrivals(stopID string, t time.Time, maxResults int) []ScheduledDeparture {
+	t = t.In(ServiceLocation)
 	active := d.activeServiceIDs(t)
 	if len(active) == 0 {
 		return nil
@@ -331,6 +345,7 @@ func (d *Data) ScheduledArrivals(stopID string, t time.Time, maxResults int) []S
 // FullDaySchedule returns all departures for the day grouped by route+headsign.
 // Results are sorted by LineNumber; Departures within each DayRoute are sorted.
 func (d *Data) FullDaySchedule(stopID string, t time.Time) []DayRoute {
+	t = t.In(ServiceLocation)
 	active := d.activeServiceIDs(t)
 	if len(active) == 0 {
 		return nil
@@ -501,7 +516,7 @@ func (d *Data) ShapesForLine(shortName string) [][]ShapePoint {
 
 // activeServiceIDs returns a set of service_ids valid for the given time.
 func (d *Data) activeServiceIDs(t time.Time) map[string]bool {
-	loc := t.Location()
+	t = t.In(ServiceLocation)
 	dateStr := t.Format("20060102")
 	weekday := int(t.Weekday()+6) % 7 // Mon=0 .. Sun=6
 
@@ -511,7 +526,6 @@ func (d *Data) activeServiceIDs(t time.Time) map[string]bool {
 		if dateStr < rule.StartDate || dateStr > rule.EndDate {
 			continue
 		}
-		_ = loc
 		if rule.Weekdays[weekday] {
 			active[sid] = true
 		}

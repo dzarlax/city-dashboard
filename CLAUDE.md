@@ -76,7 +76,7 @@ npm run start:client
 
 | Endpoint | Params | Returns |
 |----------|--------|---------|
-| `/api/stations/{city}/all` | `lat`, `lon`, `rad` (km) | `Station[]` sorted by distance |
+| `/api/stations/{city}/all` | `lat`, `lon`, `rad` (meters, capped at 20000) | Up to 100 nearest `Station[]`, sorted by distance |
 | `/api/stations/{city}/search` | `id` (station ID) | Single `Station` with vehicle arrivals |
 | `/api/gtfs/{city}/schedule` | `stop_id` | Full day schedule per route |
 | `/api/gtfs/{city}/shape` | `line` | `{directions: [[lat, lon]...]}` — route shape |

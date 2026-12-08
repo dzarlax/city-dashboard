@@ -32,6 +32,7 @@ func main() {
 			"name":   os.Getenv("BG_API_NAME"),
 			"url":    os.Getenv("BG_API_URL"),
 			"key":    os.Getenv("BG_API_KEY"),
+			"api":    os.Getenv("BG_API_VERSION"), // optional: v1|v2, inferred from v2 keys if empty
 			"v2_key": os.Getenv("BG_API_V2_KEY"),
 			"v2_iv":  os.Getenv("BG_API_V2_IV"),
 		},
@@ -39,11 +40,13 @@ func main() {
 			"name": os.Getenv("NS_API_NAME"),
 			"url":  os.Getenv("NS_API_URL"),
 			"key":  os.Getenv("NS_API_KEY"),
+			"api":  os.Getenv("NS_API_VERSION"), // optional: v1|v2, inferred from v2 keys if empty
 		},
 		"nis": {
 			"name": os.Getenv("NIS_API_NAME"),
 			"url":  os.Getenv("NIS_API_URL"),
 			"key":  os.Getenv("NIS_API_KEY"),
+			"api":  os.Getenv("NIS_API_VERSION"), // optional: v1|v2, inferred from v2 keys if empty
 		},
 	}
 

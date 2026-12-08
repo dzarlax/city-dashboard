@@ -2,6 +2,7 @@ name: Build and Release Docker Image
 
 on:
   push:
+    branches: [main]
     paths:
       - 'src/server_go/**' # Указываем файлы в папке src/server_go
       - '.github/workflows/backend.yml' # Можно включить сам файл workflow для его обновления
@@ -17,25 +18,21 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: src/server_go/go.mod
+          cache-dependency-path: src/server_go/go.sum
 
-      - name: Cache Go modules
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/go-build
-          key: ${{ runner.os }}-go-modules-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-modules-
-
-      - name: Install dependencies
+      - name: Verify modules and vet
+        working-directory: src/server_go
         run: |
-          cd src/server_go
-          go mod tidy
+          go mod download
+          go mod verify
+          go vet ./...
+          go test -race ./...
 
       - name: Build Go binary for Linux
         run: |
           cd src/server_go/cmd/server
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -installsuffix cgo -tags timetzdata -ldflags '-extldflags "-static"' -o server main.go
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags timetzdata -ldflags '-extldflags "-static"' -o server main.go
           
           # Check if the binary is built correctly
           ls -l server

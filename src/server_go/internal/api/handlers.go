@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -22,6 +23,13 @@ const gtfsMaxArrivals = 10
 
 const maxConcurrentStationFetches = 10
 
+// Limits for /stations/:city/all. Every returned station costs one upstream
+// request, so an unbounded radius would fan out into thousands of calls.
+const (
+	maxSearchRadiusMeters = 20000 // HA integration allows up to 20 km, web client up to 10 km
+	maxStationsPerRequest = 100   // nearest N stations
+)
+
 func (app *App) HandleStationSearch(c *gin.Context) {
 	city := c.Param("city")
 	query := c.Request.URL.Query()
@@ -38,22 +46,23 @@ func (app *App) HandleStationSearch(c *gin.Context) {
 func (app *App) HandleAllStations(c *gin.Context) {
 	city := c.Param("city")
 	lat, err := strconv.ParseFloat(c.Query("lat"), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(lat) || lat < -90 || lat > 90 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid latitude"})
 		return
 	}
 
 	lon, err := strconv.ParseFloat(c.Query("lon"), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(lon) || lon < -180 || lon > 180 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid longitude"})
 		return
 	}
 
 	rad, err := strconv.ParseFloat(c.Query("rad"), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(rad) || rad <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid radius"})
 		return
 	}
+	rad = math.Min(rad, maxSearchRadiusMeters)
 
 	stations, err := app.GetAllStations(city, lat, lon, rad)
 	if err != nil {
@@ -83,7 +92,10 @@ func (app *App) GetStationInfo(city string, query url.Values) (*models.Station, 
 
 	var station *models.Station
 	if cachedStation, found := app.cache.GetCachedStation(city, stationID); found {
-		station = cachedStation.(*models.Station)
+		// Copy: the cached pointer is shared between concurrent requests
+		// and this function mutates the station below.
+		stationCopy := *cachedStation.(*models.Station)
+		station = &stationCopy
 	}
 
 	var vehicles []models.Vehicle
@@ -138,7 +150,8 @@ func (app *App) GetStationInfo(city string, query url.Values) (*models.Station, 
 					Vehicles: []models.Vehicle{},
 				}
 
-				app.cache.SetCachedStation(city, stationID, station)
+				cached := *station
+				app.cache.SetCachedStation(city, stationID, &cached)
 				app.cache.SetCachedVehicles(city, stationID, []models.Vehicle{})
 
 				return station, nil
@@ -264,6 +277,9 @@ func (app *App) GetAllStations(city string, lat, lon, rad float64) ([]models.Sta
 	sort.Slice(nearbyStations, func(i, j int) bool {
 		return nearbyStations[i].Distance < nearbyStations[j].Distance
 	})
+	if len(nearbyStations) > maxStationsPerRequest {
+		nearbyStations = nearbyStations[:maxStationsPerRequest]
+	}
 
 	var wg sync.WaitGroup
 	results := make([]models.Station, len(nearbyStations))

@@ -30,47 +30,55 @@ type StationResponse struct {
 	} `json:"stations"`
 }
 
+// PopulateMap rebuilds the station lookup maps for every city.
+//
+// The maps are built off to the side and swapped in under app.mu, so
+// request handlers never see a map that is being written to (copy-on-write):
+// once published, a per-city map is never mutated again. populateMu
+// serialises concurrent rebuilds (map refresher + GTFS refreshers).
 func (app *App) PopulateMap(force bool) error {
-	app.mu.Lock()
-	app.mapReady = false
-	app.mu.Unlock()
+	app.populateMu.Lock()
+	defer app.populateMu.Unlock()
 
-	// Step 1: Load GTFS stops as the base layer for every city.
-	app.mu.Lock()
+	app.mu.RLock()
+	gtfsSnapshot := make(map[string]*gtfs.Data, len(app.gtfsData))
 	for city, gd := range app.gtfsData {
+		gtfsSnapshot[city] = gd
+	}
+	app.mu.RUnlock()
+
+	newStations := make(map[string]map[string]models.Station)
+	newIDUID := make(map[string]map[string]string)
+
+	// Step 1: GTFS stops form the base layer for every city.
+	for city, gd := range gtfsSnapshot {
 		if gd == nil {
 			continue
 		}
-		log.Printf("PopulateMap: loading %d GTFS stops as base for %q", len(gd.Stops), city)
-		if app.allStations[city] == nil {
-			app.allStations[city] = make(map[string]models.Station)
-		}
-		if app.idUIDMap[city] == nil {
-			app.idUIDMap[city] = make(map[string]string)
-		}
+		stations := make(map[string]models.Station, len(gd.Stops))
+		idUID := make(map[string]string, len(gd.Stops))
 		for _, s := range gd.Stops {
-			coords := []string{
-				strconv.FormatFloat(s.Lat, 'f', 10, 64),
-				strconv.FormatFloat(s.Lon, 'f', 10, 64),
-			}
-			app.allStations[city][s.StopID] = models.Station{
-				Name:     s.Name,
-				UID:      0,
-				ID:       s.StopID,
-				StopID:   s.StopID,
-				Coords:   coords,
+			stations[s.StopID] = models.Station{
+				Name:   s.Name,
+				UID:    0,
+				ID:     s.StopID,
+				StopID: s.StopID,
+				Coords: []string{
+					strconv.FormatFloat(s.Lat, 'f', 10, 64),
+					strconv.FormatFloat(s.Lon, 'f', 10, 64),
+				},
 				Vehicles: make([]models.Vehicle, 0),
 			}
-			app.idUIDMap[city][s.StopID] = s.StopID
+			idUID[s.StopID] = s.StopID
 		}
-		log.Printf("PopulateMap: GTFS base — %d stations for %q", len(app.allStations[city]), city)
+		newStations[city] = stations
+		newIDUID[city] = idUID
+		log.Printf("PopulateMap: GTFS base — %d stations for %q", len(stations), city)
 	}
-	app.mu.Unlock()
 
-	// Step 2: Enrich with live API stations.
-	// Try DB cache first, fall back to live API, then persist to DB.
+	// Step 2: enrich with live API stations.
+	// Fresh DB cache → live API → stale DB cache → last stations seen this run.
 	for city, apiKey := range app.apiKeys {
-		// Try fresh DB cache → Live API → stale DB cache as last resort
 		liveStations := app.loadLiveStationsFromDB(city, false)
 
 		if liveStations == nil {
@@ -78,7 +86,6 @@ func (app *App) PopulateMap(force bool) error {
 			if liveStations != nil {
 				app.saveLiveStationsToDB(city, liveStations)
 			} else {
-				// API failed — try stale DB data (better than nothing)
 				liveStations = app.loadLiveStationsFromDB(city, true)
 				if liveStations != nil {
 					log.Printf("PopulateMap: using stale DB cache for %q (API unavailable)", city)
@@ -87,14 +94,32 @@ func (app *App) PopulateMap(force bool) error {
 		}
 
 		if liveStations == nil {
+			// Without this, a transient API outage (and no DB) would re-key
+			// every station by GTFS stop ID until the next refresh.
+			liveStations = app.lastLiveStations[city]
+			if liveStations != nil {
+				log.Printf("PopulateMap: reusing last known live stations for %q", city)
+			}
+		}
+
+		if liveStations == nil {
 			log.Printf("PopulateMap: no live stations for %q, keeping GTFS base", city)
 			continue
 		}
 
-		app.mergeLiveStations(city, liveStations)
+		app.lastLiveStations[city] = liveStations
+		if newStations[city] == nil {
+			newStations[city] = make(map[string]models.Station)
+			newIDUID[city] = make(map[string]string)
+		}
+		mergeLiveStations(city, newStations[city], newIDUID[city], liveStations)
 	}
 
 	app.mu.Lock()
+	for city, stations := range newStations {
+		app.allStations[city] = stations
+		app.idUIDMap[city] = newIDUID[city]
+	}
 	app.mapReady = true
 	app.mu.Unlock()
 
@@ -201,26 +226,16 @@ func (app *App) saveLiveStationsToDB(city string, stations []gtfs.LiveStation) {
 	}
 }
 
-// mergeLiveStations merges live station data on top of the existing station map.
-func (app *App) mergeLiveStations(city string, stations []gtfs.LiveStation) {
-	if app.idUIDMap[city] == nil {
-		app.idUIDMap[city] = make(map[string]string)
-	}
-	if app.allStations[city] == nil {
-		app.allStations[city] = make(map[string]models.Station)
-	}
-
-	liveCount := 0
-	for _, s := range stations {
-		// Remove GTFS entry keyed by stationID if it exists
-		// (live API re-keys by UID instead).
-		if _, gtfsExists := app.allStations[city][s.StationID]; gtfsExists {
-			delete(app.allStations[city], s.StationID)
-		}
+// mergeLiveStations merges live station data on top of a station map that
+// is still being built (not yet published, so no locking is needed).
+func mergeLiveStations(city string, stations map[string]models.Station, idUID map[string]string, live []gtfs.LiveStation) {
+	for _, s := range live {
+		// The live API keys stations by UID; drop the GTFS entry keyed by stop ID.
+		delete(stations, s.StationID)
 
 		uidStr := fmt.Sprint(s.UID)
-		app.idUIDMap[city][s.StationID] = uidStr
-		app.allStations[city][uidStr] = models.Station{
+		idUID[s.StationID] = uidStr
+		stations[uidStr] = models.Station{
 			Name:     s.Name,
 			UID:      s.UID,
 			ID:       s.StationID,
@@ -228,9 +243,8 @@ func (app *App) mergeLiveStations(city string, stations []gtfs.LiveStation) {
 			Coords:   []string{s.Lat, s.Lon},
 			Vehicles: make([]models.Vehicle, 0),
 		}
-		liveCount++
 	}
 
 	log.Printf("PopulateMap: merged %d live stations for %q (total: %d)",
-		liveCount, city, len(app.allStations[city]))
+		len(live), city, len(stations))
 }

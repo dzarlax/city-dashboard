@@ -41,6 +41,11 @@ type App struct {
 	db          *pgxpool.Pool // optional Postgres connection pool
 	mapReady    bool
 	mu          sync.RWMutex
+
+	// populateMu serialises PopulateMap runs; lastLiveStations is only
+	// touched while holding it.
+	populateMu       sync.Mutex
+	lastLiveStations map[string][]gtfs.LiveStation
 }
 
 func NewApp() *App {
@@ -51,6 +56,8 @@ func NewApp() *App {
 		allStations: make(map[string]map[string]models.Station),
 		gtfsData:    make(map[string]*gtfs.Data),
 		circuits:    make(map[string]*cityCircuit),
+
+		lastLiveStations: make(map[string][]gtfs.LiveStation),
 	}
 }
 
@@ -137,8 +144,6 @@ func (app *App) LoadGTFSFromURL(city, url string) error {
 		} else {
 			app.mu.Lock()
 			app.gtfsData[city] = data
-			app.allStations[city] = nil
-			app.idUIDMap[city] = nil
 			app.mu.Unlock()
 			log.Printf("GTFS: loaded %q from database successfully", city)
 			return app.PopulateMap(false)
@@ -153,9 +158,6 @@ func (app *App) LoadGTFSFromURL(city, url string) error {
 
 	app.mu.Lock()
 	app.gtfsData[city] = data
-	// Reset station map so PopulateMap re-runs with fresh GTFS data
-	app.allStations[city] = nil
-	app.idUIDMap[city] = nil
 	app.mu.Unlock()
 	log.Printf("GTFS: refreshed dataset for city %q from URL", city)
 
@@ -199,18 +201,30 @@ func (app *App) LoadAPIKeysFromEnv(keys map[string]map[string]string) error {
 			return fmt.Errorf("missing required fields for city '%s'", city)
 		}
 
-		// Populate the app.apiKeys with validated data
+		// API version: explicit value wins; otherwise v2 needs encryption
+		// keys, so cities without them (ns, nis) use the plain v1 API.
+		apiVersion := keySet["api"]
+		if apiVersion == "" {
+			if keySet["v2_key"] != "" && keySet["v2_iv"] != "" {
+				apiVersion = "v2"
+			} else {
+				apiVersion = "v1"
+			}
+		}
+		if apiVersion == "v2" && (keySet["v2_key"] == "" || keySet["v2_iv"] == "") {
+			return fmt.Errorf("city '%s' uses API v2 but v2_key/v2_iv are not set", city)
+		}
+
 		app.apiKeys[city] = models.APIKey{
 			Name:  keySet["name"],
 			URL:   keySet["url"],
 			Key:   keySet["key"],
-			API:   keySet["api"],
-			V2Key: keySet["v2_key"], // Optional
-			V2IV:  keySet["v2_iv"],  // Optional
+			API:   apiVersion,
+			V2Key: keySet["v2_key"],
+			V2IV:  keySet["v2_iv"],
 		}
 
-		// Log the loaded key details
-		log.Printf("Loaded API keys for city '%s' (API version: %s)", city, keySet["api"])
+		log.Printf("Loaded API keys for city '%s' (API version: %s)", city, apiVersion)
 	}
 
 	return nil
