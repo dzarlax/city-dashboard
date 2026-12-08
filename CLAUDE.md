@@ -73,8 +73,18 @@ npm run start:client
 ### Data Fetching
 
 **API Endpoints:**
-- `/api/env` - Environment config (fallback coordinates, search radius)
-- `/api/stations/{city}/all?lat=X&lon=Y&rad=Z` - Stations within radius
+
+| Endpoint | Params | Returns |
+|----------|--------|---------|
+| `/api/stations/{city}/all` | `lat`, `lon`, `rad` (km) | `Station[]` sorted by distance |
+| `/api/stations/{city}/search` | `id` (station ID) | Single `Station` with vehicle arrivals |
+| `/api/gtfs/{city}/schedule` | `stop_id` | Full day schedule per route |
+| `/api/gtfs/{city}/shape` | `line` | `{directions: [[lat, lon]...]}` — route shape |
+| `/api/gtfs/{city}/stop-directions` | `stop_id` | Routes serving the stop with shapes |
+| `/api/transit-changes` | — | Transit alerts |
+| `/api/env` | — | Fallback coordinates, search radius |
+
+**Station response:** `{name, UID, ID, StopID, Coords: [lat, lon], Vehicles: [{LineNumber, LineName, SecondsLeft, StationsBetween, RouteColor, Scheduled}], Distance}`
 
 **Cities:** `bg` (Belgrade), `ns` (Novi Sad), `nis` (Niš)
 
@@ -137,4 +147,5 @@ xl:grid-cols-5 2xl:grid-cols-6 3xl:grid-cols-7 4xl:grid-cols-8
 - `src/client/components/` - UI components (Header, BusStation, modals, etc.)
 - `src/client/utils/` - Custom hooks and contexts (not utilities)
 - `public/` - Static assets and PWA files
-- `Archive/` - Legacy server code (not actively used)
+- `src/server_go/` - Go backend (built in CI via `.github/workflows/backend.yml`, packaged with `Dockerfile.back`)
+- `docs/` - Historical implementation notes

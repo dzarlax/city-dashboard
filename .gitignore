@@ -1,3 +1,9 @@
+# Dependencies & build output
+node_modules
+dist
+dist-ssr
+*.local
+
 # Logs
 logs
 *.log
@@ -5,24 +11,23 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
-*.local
-
-# Go binary
+# Go binaries
+src/server_go/server
 src/server_go/cmd/server/server
 
-# Claude Code local settings
+# Secrets & local config
+.env
+src/server_go/apikeys.json
+docker-compose.yml
+docker-compose.yaml
 .claude/
 
 # Line data source files (only generated JSON should be in git)
 lines
 lines.*
 
-# Editor directories and files
+# Editor / OS
 .vscode/*
 !.vscode/extensions.json
 .idea
@@ -32,15 +37,6 @@ lines.*
 *.njsproj
 *.sln
 *.sw?
-.env
-docker-compose.yml
-city-dashboard.tar
-docker-compose.yaml
-Archive/server/apikeys.json
-src/server_go/apikeys.json
-Archive/docker-compose.yml_old
 
-custom_components/city_dashboard/www/*
-!custom_components/city_dashboard/www/.gitkeep
-dist 2
-/docker-compose.yaml
+# Misc
+city-dashboard.tar
