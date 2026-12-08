@@ -25,6 +25,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test weather proxy client
+        run: npm run test:weather
+
       # Шаг 2: Сборка фронтенда в Docker
       - name: Build static files in Docker
         run: |
@@ -44,6 +52,7 @@ jobs:
 
       # Шаг 5: Деплой на GitHub Pages
       - name: Deploy to GitHub Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: peaceiris/actions-gh-pages@v3
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
