@@ -311,7 +311,14 @@ class GeolocationManager {
 
   // Получение текущей позиции (синхронно)
   getCurrentPositionSync() {
-    return this.currentPosition || this.lastKnownPosition;
+    if (this.currentPosition) return this.currentPosition;
+    // A saved position is only useful while fresh; a week-old fix would be
+    // shown as the user's live location.
+    const last = this.lastKnownPosition;
+    if (last && Date.now() - last.timestamp < 10 * 60 * 1000) {
+      return { ...last, isStale: true };
+    }
+    return null;
   }
 }
 

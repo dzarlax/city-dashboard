@@ -377,6 +377,9 @@ const BusStation = React.memo(({ name, distance, stopId, vehicles = [], city, co
 }, (prevProps, nextProps) => {
   if (prevProps.vehicles.length !== nextProps.vehicles.length) return false;
   if (prevProps.isFavorite !== nextProps.isFavorite) return false;
+  // The user moves: distance changes while arrivals may not.
+  if (prevProps.distance !== nextProps.distance) return false;
+  if (prevProps.name !== nextProps.name) return false;
   return prevProps.vehicles.every((vehicle, index) => {
     const nextVehicle = nextProps.vehicles[index];
     return !isVehicleChanged(vehicle, nextVehicle);

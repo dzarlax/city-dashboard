@@ -159,8 +159,11 @@ export const TRANSPORT_CONFIG = {
  * @returns {boolean} True if vehicle data changed
  */
 export const isVehicleChanged = (oldVehicle, newVehicle) => {
+  if (!oldVehicle || !newVehicle) return oldVehicle !== newVehicle;
   return oldVehicle.secondsLeft !== newVehicle.secondsLeft ||
-         oldVehicle.stationsBetween !== newVehicle.stationsBetween;
+         oldVehicle.stationsBetween !== newVehicle.stationsBetween ||
+         oldVehicle.lineNumber !== newVehicle.lineNumber ||
+         oldVehicle.scheduled !== newVehicle.scheduled;
 };
 
 /**

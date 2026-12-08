@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import { MapPin, Repeat2, AlertCircle, SlidersHorizontal, AlertTriangle } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import LanguageSelector from './LanguageSelector';
@@ -21,10 +21,14 @@ const Header = ({
 }) => {
   const { t } = useLocalization();
 
-  const isDataStale = useMemo(() => {
-    if (!lastUpdated) return false;
-    return new Date() - lastUpdated > STALE_DATA_THRESHOLD;
-  }, [lastUpdated]);
+  // Re-evaluate staleness on a timer: it depends on the clock, not only on
+  // lastUpdated (which stops changing exactly when the data goes stale).
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(id);
+  }, []);
+  const isDataStale = lastUpdated != null && now - lastUpdated > STALE_DATA_THRESHOLD;
 
   const getRelativeTime = (date) => {
     const diff = Math.floor((new Date() - date) / 1000);

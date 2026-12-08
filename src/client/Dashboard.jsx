@@ -16,6 +16,7 @@ import {
   CITIES,
   POLLING_INTERVAL,
   DEFAULT_SEARCH_RADIUS,
+  DEFAULT_LOCATION,
   GEO_ERRORS,
   MAX_RETRY_ATTEMPTS,
   RETRY_DELAY_BASE,
@@ -34,12 +35,12 @@ import {
 import { useLocalization } from './utils/LocalizationContext';
 
 // Retry helper with exponential backoff
-const fetchWithRetry = async (fetchFn, attempts = MAX_RETRY_ATTEMPTS) => {
+const fetchWithRetry = async (fetchFn, attempts = MAX_RETRY_ATTEMPTS, signal) => {
   for (let i = 0; i < attempts; i++) {
     try {
       return await fetchFn();
     } catch (error) {
-      if (i === attempts - 1) throw error;
+      if (error.name === 'AbortError' || signal?.aborted || i === attempts - 1) throw error;
 
       const delay = Math.min(
         RETRY_DELAY_BASE * Math.pow(2, i),
@@ -82,103 +83,115 @@ const useTransitData = (userLocation, config, isTabVisible = true) => {
   const pollIntervalRef = useRef(BASE_POLL_INTERVAL);
   const noChangeCount = useRef(0);
 
-  const fetchStops = useCallback(async () => {
+  // Each fetch gets an id; only the latest one may update state. A response
+  // for an old location/radius (or a slow poll overtaken by a manual
+  // refresh) is dropped instead of overwriting newer data.
+  const requestIdRef = useRef(0);
+
+  const fetchStops = useCallback(async (signal) => {
     if (!userLocation || !config.searchRad) return;
 
-    try {
-      let hasUpdates = false;
-      const newStationsData = new Map();
+    const requestId = ++requestIdRef.current;
+    const isCurrent = () => !signal?.aborted && requestId === requestIdRef.current;
 
-      await Promise.all(CITIES.map(async city => {
-        try {
-          const params = new URLSearchParams({
-            lat: userLocation.lat,
-            lon: userLocation.lon,
-            rad: config.searchRad,
-          });
+    const newStationsData = new Map();
+    let failedCities = 0;
 
-          const response = await fetchWithRetry(async () => {
-            const res = await fetch(
-              `${SERVER_URL}/api/stations/${city}/all?${params.toString()}`
-            );
-            if (!res.ok) {
-              throw new Error(`Failed to fetch stations for ${city.toUpperCase()}`);
-            }
-            return res;
-          });
+    await Promise.all(CITIES.map(async city => {
+      try {
+        const params = new URLSearchParams({
+          lat: userLocation.lat,
+          lon: userLocation.lon,
+          rad: config.searchRad,
+        });
 
-          const data = await response.json();
-
-          data.forEach(station => {
-            const stationKey = createStationKey(station.stopId, city);
-            const processedStation = {
-              ...station,
-              distance: `${Math.round(station.distance)}m`,
-              city: city.toUpperCase(),
-            };
-
-            // Check if vehicles have changed
-            const prevVehiclesForStation = previousVehicles.current.get(stationKey) || [];
-            const vehiclesChanged = !prevVehiclesForStation.length ||
-              processedStation.vehicles.some((vehicle, idx) => {
-                const prevVehicle = prevVehiclesForStation[idx];
-                return !prevVehicle || isVehicleChanged(prevVehicle, vehicle);
-              });
-
-            if (vehiclesChanged) {
-              hasUpdates = true;
-              previousVehicles.current.set(stationKey, [...processedStation.vehicles]);
-            }
-
-            newStationsData.set(stationKey, processedStation);
-          });
-        } catch (err) {
-          console.warn(`Skipping ${city.toUpperCase()}: ${err.message}`);
-        }
-      }));
-
-      // Only trigger re-render if stations actually changed
-      setStationsMap(prev => {
-        if (!hasUpdates && newStationsData.size === prev.size) return prev;
-        // Persist to sessionStorage for instant display on next page load
-        try {
-          sessionStorage.setItem(STOPS_SESSION_KEY, JSON.stringify([...newStationsData.values()]));
-        } catch {}
-        return newStationsData;
-      });
-
-      // Adaptive polling: back off if nothing changed, reset on change
-      if (hasUpdates) {
-        noChangeCount.current = 0;
-        pollIntervalRef.current = BASE_POLL_INTERVAL;
-        setLastUpdated(new Date());
-      } else {
-        noChangeCount.current += 1;
-        if (noChangeCount.current >= BACKOFF_THRESHOLD) {
-          pollIntervalRef.current = Math.min(
-            Math.round(pollIntervalRef.current * BACKOFF_FACTOR),
-            MAX_POLL_INTERVAL
+        const response = await fetchWithRetry(async () => {
+          const res = await fetch(
+            `${SERVER_URL}/api/stations/${city}/all?${params.toString()}`,
+            { signal }
           );
-        }
-      }
+          if (!res.ok) {
+            throw new Error(`Failed to fetch stations for ${city.toUpperCase()}`);
+          }
+          return res;
+        }, MAX_RETRY_ATTEMPTS, signal);
 
-      setLoading(prev => prev ? false : prev);
-      setError(prev => prev ? null : prev);
-    } catch (err) {
-      setError(err.message || 'Failed to load stations');
+        const data = await response.json();
+
+        data.forEach(station => {
+          newStationsData.set(createStationKey(station.stopId, city), {
+            ...station,
+            vehicles: station.vehicles || [],
+            distance: `${Math.round(station.distance)}m`,
+            city: city.toUpperCase(),
+          });
+        });
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        failedCities += 1;
+        console.warn(`Skipping ${city.toUpperCase()}: ${err.message}`);
+      }
+    }));
+
+    if (!isCurrent()) return;
+
+    if (failedCities === CITIES.length) {
+      // Keep showing the last good data rather than an empty "no stops" list.
+      setError('Failed to load stations');
       setLoading(false);
+      return;
     }
+
+    // Did anything change since the last applied response? Stations that
+    // appeared or disappeared count, and so do vehicles that left the list.
+    const prevVehicles = previousVehicles.current;
+    let hasUpdates = prevVehicles.size !== newStationsData.size;
+    for (const [key, station] of newStationsData) {
+      if (hasUpdates) break;
+      const prev = prevVehicles.get(key);
+      hasUpdates = !prev ||
+        prev.length !== station.vehicles.length ||
+        station.vehicles.some((vehicle, idx) => isVehicleChanged(prev[idx], vehicle));
+    }
+
+    previousVehicles.current = new Map(
+      [...newStationsData].map(([key, station]) => [key, station.vehicles])
+    );
+
+    if (hasUpdates) {
+      setStationsMap(newStationsData);
+      try {
+        // Persist for instant display on next page load
+        sessionStorage.setItem(STOPS_SESSION_KEY, JSON.stringify([...newStationsData.values()]));
+      } catch {}
+      noChangeCount.current = 0;
+      pollIntervalRef.current = BASE_POLL_INTERVAL;
+    } else {
+      // Adaptive polling: back off while nothing changes
+      noChangeCount.current += 1;
+      if (noChangeCount.current >= BACKOFF_THRESHOLD) {
+        pollIntervalRef.current = Math.min(
+          Math.round(pollIntervalRef.current * BACKOFF_FACTOR),
+          MAX_POLL_INTERVAL
+        );
+      }
+    }
+
+    // The data was confirmed current even if nothing changed.
+    setLastUpdated(new Date());
+    setLoading(false);
+    setError(null);
   }, [userLocation, config.searchRad]);
 
   useEffect(() => {
     if (!userLocation || !isTabVisible) return;
 
+    const controller = new AbortController();
     let timeoutId;
-    let cancelled = false;
 
     const schedule = async () => {
-      await fetchStops();
-      if (!cancelled) {
+      await fetchStops(controller.signal);
+      if (!controller.signal.aborted) {
         timeoutId = setTimeout(schedule, pollIntervalRef.current);
       }
     };
@@ -187,9 +200,9 @@ const useTransitData = (userLocation, config, isTabVisible = true) => {
     schedule();
 
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timeoutId);
-      previousVehicles.current.clear();
+      previousVehicles.current = new Map();
       pollIntervalRef.current = BASE_POLL_INTERVAL;
       noChangeCount.current = 0;
     };
@@ -202,8 +215,10 @@ const useTransitData = (userLocation, config, isTabVisible = true) => {
     return fetchStops();
   }, [fetchStops]);
 
+  const stops = useMemo(() => Array.from(stationsMap.values()), [stationsMap]);
+
   return {
-    stops: Array.from(stationsMap.values()),
+    stops,
     loading,
     error,
     lastUpdated,
@@ -232,16 +247,25 @@ const useLocationManager = () => {
     try {
       const response = await fetch(`${SERVER_URL}/api/env`);
       const data = await response.json();
+      const lat = parseFloat(data.env.BELGRADE_LAT);
+      const lon = parseFloat(data.env.BELGRADE_LON);
       return {
-        lat: parseFloat(data.env.BELGRADE_LAT),
-        lon: parseFloat(data.env.BELGRADE_LON),
+        lat: Number.isFinite(lat) ? lat : DEFAULT_LOCATION.lat,
+        lon: Number.isFinite(lon) ? lon : DEFAULT_LOCATION.lon,
         searchRad: parseInt(data.env.SEARCH_RAD, 10) || DEFAULT_SEARCH_RADIUS
       };
     } catch (error) {
+      // Without coordinates the app would wait on "Setting up location..." forever.
       console.warn('Failed to fetch environment config:', error);
-      return { searchRad: DEFAULT_SEARCH_RADIUS };
+      return { ...DEFAULT_LOCATION, searchRad: DEFAULT_SEARCH_RADIUS };
     }
   }, []);
+
+  // Read by the error handler without re-creating callbacks on every move.
+  const hasLocationRef = useRef(false);
+  useEffect(() => {
+    hasLocationRef.current = state.userLocation != null;
+  }, [state.userLocation]);
 
   // Handle position updates from GeolocationManager
   const handlePositionUpdate = useCallback((position) => {
@@ -283,6 +307,17 @@ const useLocationManager = () => {
   const handleLocationError = useCallback(async (error) => {
     console.warn('Geolocation error:', error);
 
+    // A failed fix while we already show stops (e.g. watchPosition timing out
+    // indoors) must not replace the UI: keep the last location, mark it stale.
+    if (hasLocationRef.current) {
+      setState(prev => ({
+        ...prev,
+        isRequestingLocation: false,
+        locationStatus: { ...prev.locationStatus, isStale: true },
+      }));
+      return;
+    }
+
     let shouldAutoFallback = false;
     let errorMessage = error.message || 'Geolocation failed';
     let fallbackReason = null;
@@ -305,7 +340,9 @@ const useLocationManager = () => {
       shouldAutoFallback = true;
     } else if (error.code === 3) { // TIMEOUT
       errorMessage = 'Location request timed out';
-      // Не делаем автофоллбек для таймаута, пользователь может повторить
+      // Show stops for the default location; the notice offers "Try Again".
+      fallbackReason = GEO_ERRORS.TIMEOUT;
+      shouldAutoFallback = true;
     }
 
     // Автоматически используем default location для некритических ошибок
@@ -363,55 +400,56 @@ const useLocationManager = () => {
 
   // Setup effect
   useEffect(() => {
+    let cancelled = false;
+
+    // Subscribe synchronously so the cleanup below always unsubscribes
+    // (a cleanup returned from an async function is ignored by React).
+    const unsubscribePosition = geolocationManager.onPositionChange(handlePositionUpdate);
+    const unsubscribeError = geolocationManager.onError(handleLocationError);
+
     const setupLocation = async () => {
-      // Load environment config first
       const envConfig = await loadEnvConfig();
+      if (cancelled) return;
       setState(prev => ({ ...prev, config: envConfig }));
 
-      // Set up geolocation callbacks
-      const unsubscribePosition = geolocationManager.onPositionChange(handlePositionUpdate);
-      const unsubscribeError = geolocationManager.onError(handleLocationError);
-
-      // Check if geolocation is available
       const availability = geolocationManager.isGeolocationAvailable();
-      
-      // Check if we have a stored location
       const storedPosition = geolocationManager.getCurrentPositionSync();
+
       if (storedPosition) {
         handlePositionUpdate(storedPosition);
       } else if (!availability.available) {
-        // Geolocation не доступна, используем default location
-
         await useDefaultLocationInternal(availability.reason);
+        return;
       } else {
-        // Try to get location automatically
         try {
           const permission = await geolocationManager.checkPermissions();
+          if (cancelled) return;
           if (permission === 'granted') {
             setState(prev => ({ ...prev, isRequestingLocation: true }));
-            await geolocationManager.getCurrentPosition();
+            // Errors are reported through the onError subscription above.
+            await geolocationManager.getCurrentPosition().catch(() => {});
           } else {
-            // Show permission modal if no permission
             setState(prev => ({ ...prev, showPermissionModal: true }));
           }
         } catch (error) {
-          // If automatic request fails, handle error
           await handleLocationError(error);
         }
       }
 
-      // Start watching position for PWA support
-      geolocationManager.startWatching();
-
-      return () => {
-        unsubscribePosition();
-        unsubscribeError();
-        geolocationManager.stopWatching();
-      };
+      if (!cancelled) {
+        geolocationManager.startWatching();
+      }
     };
 
     setupLocation();
-  }, [handlePositionUpdate, handleLocationError, loadEnvConfig]);
+
+    return () => {
+      cancelled = true;
+      unsubscribePosition();
+      unsubscribeError();
+      geolocationManager.stopWatching();
+    };
+  }, [handlePositionUpdate, handleLocationError, loadEnvConfig, useDefaultLocationInternal]);
 
   return {
     ...state,
@@ -565,6 +603,20 @@ const TransitDashboard = () => {
             <p className="font-semibold">Configuration Error</p>
             <p className="text-sm mt-1">{setupError.message || setupError}</p>
           </div>
+          <div className="flex gap-2 justify-center mt-4">
+            <button
+              onClick={retryLocationRequest}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium"
+            >
+              Try Again
+            </button>
+            <button
+              onClick={() => useDefaultLocation()}
+              className="px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-100 rounded-lg text-sm font-medium"
+            >
+              Use Default Location
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -659,7 +711,7 @@ const TransitDashboard = () => {
               </div>
             ) : loading ? (
               <LoadingGrid count={6} />
-            ) : error ? (
+            ) : error && sortedStops.length === 0 ? (
               <div className="bg-white dark:bg-gray-800 border border-red-200 dark:border-red-800 rounded-xl p-6 shadow-sm animate-fade-in">
                 <div className="text-center">
                   <div className="w-12 h-12 bg-red-100 dark:bg-red-900 rounded-full flex items-center justify-center mx-auto mb-3">
@@ -678,6 +730,14 @@ const TransitDashboard = () => {
               </div>
             ) : sortedStops.length > 0 ? (
               <>
+                {error && (
+                  <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 text-sm text-amber-800 dark:text-amber-200">
+                    <span>{error}. Showing the last loaded data.</span>
+                    <button onClick={refresh} className="font-medium underline flex-shrink-0">
+                      Try Again
+                    </button>
+                  </div>
+                )}
                 {/* Favorites Section */}
                 {favoriteStops.length > 0 && (
                   <>

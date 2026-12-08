@@ -32,6 +32,13 @@ function trimFromStation(points, stationLat, stationLon) {
   return points.slice(idx);
 }
 
+// Leaflet renders divIcon html and tooltip strings as HTML, and these values
+// come from external GTFS feeds.
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[ch]));
+const HEX_COLOR = /^[0-9a-f]{6}$/i;
+
 const StationDetailModal = ({
   isOpen,
   onClose,
@@ -50,12 +57,18 @@ const StationDetailModal = ({
   const mapRef = useRef(null);
   const mapInstanceRef = useRef(null);
 
+  // Depend on the coordinate values, not the coords array: every poll
+  // delivers a new array and would otherwise rebuild the map (resetting
+  // zoom/pan and re-fetching routes).
+  const latStr = coords?.[0];
+  const lonStr = coords?.[1];
+
   // Initialize map + fetch and draw route shapes
   useEffect(() => {
-    if (!isOpen || !coords || coords.length < 2) return;
+    if (!isOpen || latStr == null || lonStr == null) return;
 
-    const lat = parseFloat(coords[0]);
-    const lon = parseFloat(coords[1]);
+    const lat = parseFloat(latStr);
+    const lon = parseFloat(lonStr);
     if (isNaN(lat) || isNaN(lon)) return;
 
     let cancelled = false;
@@ -85,7 +98,7 @@ const StationDetailModal = ({
       const cityLower = city.toLowerCase();
       let routes = [];
       try {
-        const res = await fetch(`${SERVER_URL}/api/gtfs/${cityLower}/stop-directions?stop_id=${stopId}`);
+        const res = await fetch(`${SERVER_URL}/api/gtfs/${cityLower}/stop-directions?stop_id=${encodeURIComponent(stopId)}`);
         if (res.ok) {
           const json = await res.json();
           routes = json.routes ?? [];
@@ -97,9 +110,10 @@ const StationDetailModal = ({
       // Draw route polylines — each route is already the correct direction for this stop
       const allBounds = [[lat, lon]];
       routes.forEach((route, idx) => {
-        const lineColor = route.route_color && route.route_color.length === 6
+        const lineColor = HEX_COLOR.test(route.route_color ?? '')
           ? `#${route.route_color}`
           : ROUTE_COLORS[idx % ROUTE_COLORS.length];
+        const lineNumber = escapeHtml(route.line_number);
 
         const rawPts = (route.points ?? []).map(([lt, ln]) => [lt, ln]);
         // Trim from station to end of route (only show where you can go)
@@ -112,11 +126,11 @@ const StationDetailModal = ({
           opacity: 0.8,
           lineCap: 'round',
         }).addTo(map);
-        poly.bindTooltip(route.line_number, { sticky: true, className: 'leaflet-tooltip-route' });
+        poly.bindTooltip(lineNumber, { sticky: true, className: 'leaflet-tooltip-route' });
 
         // Terminus marker with headsign
         const lastPt = pts[pts.length - 1];
-        const terminusLabel = route.headsign || route.line_number;
+        const terminusLabel = escapeHtml(route.headsign || route.line_number);
 
         const endIcon = L.divIcon({
           html: `<div style="
@@ -126,7 +140,7 @@ const StationDetailModal = ({
             border: 2px solid white; box-shadow: 0 1px 4px rgba(0,0,0,0.3);
             font-size: 10px; font-weight: 700; white-space: nowrap;
             max-width: 160px; overflow: hidden; text-overflow: ellipsis;
-          "><span>${route.line_number}</span><span style="font-weight:400;opacity:0.9">\u2192 ${terminusLabel}</span></div>`,
+          "><span>${lineNumber}</span><span style="font-weight:400;opacity:0.9">\u2192 ${terminusLabel}</span></div>`,
           className: '',
           iconSize: null,
           iconAnchor: [0, 10],
@@ -187,7 +201,7 @@ const StationDetailModal = ({
         mapInstanceRef.current = null;
       }
     };
-  }, [isOpen, coords, stopId, city]);
+  }, [isOpen, latStr, lonStr, stopId, city]);
 
   // Escape to close
   useEffect(() => {
@@ -405,7 +419,7 @@ const StationDetailModal = ({
                     {(group.firstDeparture || group.fareAmount > 0) && (
                       <div className="flex items-center gap-2 text-xs text-gray-400 dark:text-gray-500">
                         {group.firstDeparture && (
-                          <span>{group.firstDeparture} \u2192 {group.lastDeparture}</span>
+                          <span>{group.firstDeparture} → {group.lastDeparture}</span>
                         )}
                         {group.fareAmount > 0 && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300 font-medium border border-amber-200 dark:border-amber-700">

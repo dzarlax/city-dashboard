@@ -4,7 +4,7 @@ export const SERVER_URL = import.meta.env.VITE_SERVER_URL ?? 'https://transport-
 // Polling intervals (milliseconds)
 export const POLLING_INTERVAL = 10000; // 10 seconds
 export const BACKGROUND_LOCATION_INTERVAL = 2 * 60 * 1000; // 2 minutes
-export const STALE_DATA_THRESHOLD = 30000; // 30 seconds
+export const STALE_DATA_THRESHOLD = 90000; // 90 seconds: above the 60 s max polling backoff
 
 // Geolocation
 export const GEOLOCATION_TIMEOUT = 15000; // 15 seconds
@@ -18,6 +18,9 @@ export const BACKGROUND_UPDATE_THRESHOLD = 100; // meters
 export const NOW_ARRIVAL_THRESHOLD = 120; // 2 minutes
 export const UPCOMING_ARRIVAL_THRESHOLD = 300; // 5 minutes
 export const NOTIFY_BEFORE_ARRIVAL = 300; // 5 minutes before
+
+// Fallback location when GPS and /api/env are both unavailable (Belgrade centre)
+export const DEFAULT_LOCATION = { lat: 44.8176, lon: 20.4633 };
 
 // Display limits
 export const MAX_ARRIVALS_PER_ROUTE = 5;
