@@ -89,6 +89,7 @@ func main() {
 	}
 	gtfsSources := []gtfsSource{
 		{"bg", os.Getenv("GTFS_BG_URL"), os.Getenv("GTFS_BG_DIR")},
+		{"ns", os.Getenv("GTFS_NS_URL"), os.Getenv("GTFS_NS_DIR")},
 		{"nis", os.Getenv("GTFS_NIS_URL"), os.Getenv("GTFS_NIS_DIR")},
 		{"kg", os.Getenv("GTFS_KG_URL"), os.Getenv("GTFS_KG_DIR")},
 		{"su", os.Getenv("GTFS_SU_URL"), os.Getenv("GTFS_SU_DIR")},

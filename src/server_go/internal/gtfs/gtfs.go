@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -205,27 +206,40 @@ func Load(dir string) (*Data, error) {
 		farePrice:        make(map[string]float64),
 	}
 
+	// Optional files per the GTFS spec; calendar.txt and calendar_dates.txt
+	// are each conditionally required (a feed needs at least one of them).
 	steps := []struct {
-		file string
-		fn   func(*Data, string) error
+		file     string
+		fn       func(*Data, string) error
+		optional bool
 	}{
-		{"routes.txt", loadRoutes},
-		{"trips.txt", loadTrips},
-		{"stops.txt", loadStops},
-		{"calendar.txt", loadCalendar},
-		{"calendar_dates.txt", loadCalendarDates},
-		{"stop_times.txt", loadStopTimes},
-		{"fare_attributes.txt", loadFareAttributes},
-		{"fare_rules.txt", loadFareRules},
-		{"shapes.txt", loadShapes},
+		{"routes.txt", loadRoutes, false},
+		{"trips.txt", loadTrips, false},
+		{"stops.txt", loadStops, false},
+		{"calendar.txt", loadCalendar, true},
+		{"calendar_dates.txt", loadCalendarDates, true},
+		{"stop_times.txt", loadStopTimes, false},
+		{"fare_attributes.txt", loadFareAttributes, true},
+		{"fare_rules.txt", loadFareRules, true},
+		{"shapes.txt", loadShapes, true},
 	}
 
 	for _, s := range steps {
 		path := filepath.Join(dir, s.file)
+		if s.optional {
+			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+				log.Printf("GTFS: %s not present, skipping (optional)", s.file)
+				continue
+			}
+		}
 		log.Printf("GTFS: loading %s", path)
 		if err := s.fn(d, path); err != nil {
 			return nil, fmt.Errorf("GTFS load %s: %w", s.file, err)
 		}
+	}
+
+	if len(d.calendar) == 0 && len(d.calendarDates) == 0 {
+		return nil, fmt.Errorf("GTFS load: feed has neither calendar.txt nor calendar_dates.txt entries")
 	}
 
 	// Sort each stop's StopTimes slice by DepartureTime.
