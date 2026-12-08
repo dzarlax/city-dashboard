@@ -123,11 +123,14 @@ func (app *App) LoadGTFS(city, dir string) error {
 }
 
 // LoadGTFSFromURL downloads a GTFS ZIP from url and loads it for the given city.
-// If a Postgres pool is configured and the stored data is less than 24 hours old,
+// If a Postgres pool is configured and the stored data is less than 20 hours old,
 // the data is loaded from the database instead of re-downloading.
 // After a successful download+parse the data is saved to the database.
 func (app *App) LoadGTFSFromURL(city, url string) error {
-	const maxAge = 24 * time.Hour
+	// Must be shorter than the 24h refresher interval: loaded_at is written
+	// after the download, so with maxAge == interval every other tick found
+	// the data "fresh" and re-read the DB instead of downloading (48h cycle).
+	const maxAge = 20 * time.Hour
 
 	app.mu.RLock()
 	db := app.db
