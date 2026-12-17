@@ -24,12 +24,26 @@ import (
 // ErrForbidden is returned when the upstream API responds with HTTP 403.
 var ErrForbidden = errors.New("403 Forbidden")
 
-const circuitBreakerThreshold = 5
+const (
+	// circuitBreakerThreshold consecutive live-API errors switch a city to GTFS.
+	circuitBreakerThreshold = 5
+	// circuitBreakerCooldown is how long a tripped city stays on GTFS before
+	// a single probe request is let through to the live API.
+	circuitBreakerCooldown = 24 * time.Hour
+)
 
-// cityCircuit tracks consecutive API failures for one city.
+// cityCircuit tracks consecutive live-API failures for one city. Any error
+// (HTTP 403 or other status, timeout, refused connection, unreadable
+// response) counts. Once tripped, the city serves GTFS schedule only;
+// after the cooldown one probe goes to the API: success closes the
+// circuit, failure keeps it open for another cooldown.
 type cityCircuit struct {
-	consecutive403 int
-	disabled       bool
+	consecutiveFailures int
+	openUntil           time.Time
+}
+
+func (cb *cityCircuit) tripped() bool {
+	return cb != nil && cb.consecutiveFailures >= circuitBreakerThreshold
 }
 
 type App struct {
@@ -71,29 +85,43 @@ func (app *App) SetDB(db *pgxpool.Pool) {
 	app.db = db
 }
 
-// isAPIDisabled reports whether the live API for city is currently disabled.
+// isAPIDisabled reports whether the live API for city should be skipped.
+// When a tripped circuit's cooldown has expired, the first caller gets
+// false (it becomes the probe) and the cooldown is extended, so concurrent
+// callers keep using GTFS until the probe reports back.
 func (app *App) isAPIDisabled(city string) bool {
-	app.mu.RLock()
-	defer app.mu.RUnlock()
+	app.mu.Lock()
+	defer app.mu.Unlock()
 	cb := app.circuits[city]
-	return cb != nil && cb.disabled
+	if !cb.tripped() {
+		return false
+	}
+	now := time.Now()
+	if now.Before(cb.openUntil) {
+		return true
+	}
+	cb.openUntil = now.Add(circuitBreakerCooldown)
+	return false
 }
 
 // recordAPISuccess resets the circuit breaker for city.
 func (app *App) recordAPISuccess(city string) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	if cb := app.circuits[city]; cb != nil && cb.consecutive403 > 0 {
-		cb.consecutive403 = 0
-		if cb.disabled {
-			cb.disabled = false
-			log.Printf("CircuitBreaker: %s API re-enabled after successful response", city)
-		}
+	cb := app.circuits[city]
+	if cb == nil || cb.consecutiveFailures == 0 {
+		return
 	}
+	if cb.tripped() {
+		log.Printf("CircuitBreaker: %s live API is back, leaving GTFS-only mode", city)
+	}
+	cb.consecutiveFailures = 0
+	cb.openUntil = time.Time{}
 }
 
-// record403 increments the 403 counter for city and disables the API if threshold is hit.
-func (app *App) record403(city string) {
+// recordAPIFailure counts a live-API error for city and switches the city to
+// GTFS schedule when the threshold is reached. It logs only the transition.
+func (app *App) recordAPIFailure(city string, err error) {
 	app.mu.Lock()
 	defer app.mu.Unlock()
 	cb := app.circuits[city]
@@ -101,14 +129,14 @@ func (app *App) record403(city string) {
 		cb = &cityCircuit{}
 		app.circuits[city] = cb
 	}
-	if cb.disabled {
-		return
-	}
-	cb.consecutive403++
-	if cb.consecutive403 >= circuitBreakerThreshold {
-		cb.disabled = true
-		log.Printf("CircuitBreaker: %s API disabled after %d consecutive 403 errors — switching to GTFS schedule only",
-			city, cb.consecutive403)
+	wasTripped := cb.tripped()
+	cb.consecutiveFailures++
+	if cb.tripped() {
+		cb.openUntil = time.Now().Add(circuitBreakerCooldown)
+		if !wasTripped {
+			log.Printf("CircuitBreaker: %s live API disabled after %d consecutive errors (last: %v), serving GTFS schedule; retry in %s",
+				city, cb.consecutiveFailures, err, circuitBreakerCooldown)
+		}
 	}
 }
 
@@ -264,17 +292,17 @@ func (app *App) HandleStatus(c *gin.Context) {
 	cities := make(map[string]gin.H)
 	for city := range app.apiKeys {
 		cb := app.circuits[city]
-		disabled := cb != nil && cb.disabled
-		consecutive403 := 0
+		disabled := cb.tripped()
+		consecutiveFailures := 0
 		if cb != nil {
-			consecutive403 = cb.consecutive403
+			consecutiveFailures = cb.consecutiveFailures
 		}
 		_, hasGTFS := app.gtfsData[city]
 		cities[city] = gin.H{
-			"apiDisabled":    disabled,
-			"consecutive403": consecutive403,
-			"gtfsLoaded":     hasGTFS,
-			"stationsLoaded": len(app.allStations[city]),
+			"apiDisabled":         disabled,
+			"consecutiveFailures": consecutiveFailures,
+			"gtfsLoaded":          hasGTFS,
+			"stationsLoaded":      len(app.allStations[city]),
 		}
 	}
 
