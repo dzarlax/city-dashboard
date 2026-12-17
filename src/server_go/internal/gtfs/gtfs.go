@@ -832,6 +832,11 @@ func readCSV(path string, fn func(map[string]int, []string)) error {
 func buildHeader(row []string) map[string]int {
 	m := make(map[string]int, len(row))
 	for i, v := range row {
+		if i == 0 {
+			// Some feeds (Niš, Užice on data.gov.rs) start every file with a
+			// UTF-8 BOM, which would hide the first column name.
+			v = strings.TrimPrefix(v, "\ufeff")
+		}
 		m[strings.TrimSpace(v)] = i
 	}
 	return m
