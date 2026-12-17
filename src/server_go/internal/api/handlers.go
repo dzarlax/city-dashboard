@@ -116,9 +116,9 @@ func (app *App) GetStationInfo(city string, query url.Values) (*models.Station, 
 				apiKey.URL, uid)
 			respData, reqErr := app.getRequest(apiURL, apiKey.Key)
 			if reqErr != nil {
+				app.recordAPIFailure(city, reqErr)
 				if reqErr == ErrForbidden {
-					app.record403(city)
-					return nil, ErrForbidden
+					return app.gtfsFallbackStation(city, stationID, uid)
 				}
 				log.Printf("Request error for station %s: %v", stationID, reqErr)
 			} else {
@@ -126,6 +126,7 @@ func (app *App) GetStationInfo(city string, query url.Values) (*models.Station, 
 				if jsonErr := json.Unmarshal(respData, &jsonResponse); jsonErr == nil {
 					stationData = respData
 				} else {
+					app.recordAPIFailure(city, fmt.Errorf("response is not JSON"))
 					log.Printf("Response is not JSON for station %s", stationID)
 				}
 			}
@@ -175,9 +176,9 @@ func (app *App) GetStationInfo(city string, query url.Values) (*models.Station, 
 			payload := fmt.Sprintf("action=data_bulletin&base=%s", base)
 			respData, reqErr := app.postRequest(apiURL, apiKey.Key, payload)
 			if reqErr != nil {
+				app.recordAPIFailure(city, reqErr)
 				if reqErr == ErrForbidden {
-					app.record403(city)
-					return nil, ErrForbidden
+					return app.gtfsFallbackStation(city, stationID, uid)
 				}
 				log.Printf("V2 request failed for station %s: %v", stationID, reqErr)
 				return nil, fmt.Errorf("v2 request error: %v", reqErr)
@@ -185,6 +186,7 @@ func (app *App) GetStationInfo(city string, query url.Values) (*models.Station, 
 
 			decrypted, decErr := crypto.Decrypt(string(respData), apiKey.V2Key, apiKey.V2IV)
 			if decErr != nil {
+				app.recordAPIFailure(city, decErr)
 				log.Printf("Decryption failed for station %s: %v", stationID, decErr)
 				return nil, fmt.Errorf("v2 decryption error: %v", decErr)
 			}
@@ -194,6 +196,7 @@ func (app *App) GetStationInfo(city string, query url.Values) (*models.Station, 
 				Data    json.RawMessage `json:"data"`
 			}
 			if jsonErr := json.Unmarshal([]byte(decrypted), &v2Response); jsonErr != nil {
+				app.recordAPIFailure(city, jsonErr)
 				log.Printf("V2 JSON unmarshal failed for station %s: %v", stationID, jsonErr)
 				return nil, fmt.Errorf("v2 unmarshal error: %v", jsonErr)
 			}
